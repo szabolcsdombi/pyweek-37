@@ -1,17 +1,24 @@
-FROM python:3.11.3
-ENV EMSDK=/opt/emsdk EMSDK_NODE=/opt/emsdk/node/16.20.0_64bit/bin/node \
-    PATH=/opt/emsdk:/opt/emsdk/upstream/emscripten:/opt/emsdk/node/16.20.0_64bit/bin:$PATH
-RUN git clone https://github.com/emscripten-core/emsdk.git $EMSDK &&\
-    emsdk install 3.1.46 && emsdk activate 3.1.46 &&\
-    pip install pyodide-build==0.25.0 &&\
-    python -c "from pyodide_build.build_env import init_environment; init_environment()"
-
-RUN pyodide build zengl -o /web/
+FROM docker.io/library/python:3.14 AS game
+RUN pip install --no-cache-dir pyodide-build
+RUN pyodide xbuildenv install 314.0.3 && pyodide xbuildenv install-emscripten
 COPY game /game
-RUN pyodide build /game -o /web/ --exports pyinit
-COPY audio /audio
-RUN pyodide build /audio -o /web/
+RUN pyodide build /game -o /site --exports pyinit
 
-COPY public /web
-CMD python -m http.server -d web
-# CMD bash
+FROM docker.io/library/python:3.14 AS build
+WORKDIR /app
+COPY app.py main.py ./
+COPY shaders shaders
+COPY data data
+COPY --from=game /site /site
+COPY index.html /site/
+RUN python -m zipfile -c /site/app.zip app.py main.py shaders data && cd /site && ls *.whl > wheels.txt
+
+FROM scratch AS site
+COPY --from=build /site /
+
+FROM docker.io/library/nginx
+RUN sed -i 's/^worker_processes.*/worker_processes 2;/' /etc/nginx/nginx.conf
+RUN sed -i 's|location / {|location / {\n        add_header Cache-Control no-cache;|' /etc/nginx/conf.d/default.conf
+COPY --from=site / /usr/share/nginx/html
+
+# podman build . -t pyweek-37 && podman run --rm -p 8000:80 pyweek-37
